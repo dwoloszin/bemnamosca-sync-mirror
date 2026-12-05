@@ -52,7 +52,9 @@ try { require('dotenv').config({ path: path.resolve(ROOT, '.env.local') }); } ca
 // trigger false deletions because stale flags keep their last value, so
 // previously-available rows are never stamped as missing.
 const DEFAULT_GRACE_DAYS = 3;
-const DEFAULT_MAX_DELETES = 10000;   // hard ceiling before the dynamic cap
+// 6000 leaves room under the 20k/day guard for the orphan cleanup (2000 on
+// the 1st/15th) and the nightly compaction, which share the same quota day.
+const DEFAULT_MAX_DELETES = 6000;    // hard ceiling before the dynamic cap
 const SAFETY_PERCENT = 75;           // matches the sync's write-budget safety margin
 const NEON_BATCH = 5000;             // barcodes per Neon `= any($1)` query
 
@@ -200,12 +202,17 @@ async function run() {
     if (deletesUsed >= maxDeletes) { report.budgetHit = true; break; }
     const remaining = await db.collection('StoreRecentPriceEntry').where('product_id', '==', productId).limit(1).get();
     if (!remaining.empty) continue;
+    // These PriceEntry deletes used to go uncounted: on 2026-11-30 the run
+    // reported 8,100 deletes and the day closed at 16,730, 84% of the guard's
+    // 20k line (which unlinks billing). History goes first, the Product last,
+    // so a budget stop never leaves a product with no doc but live entries.
+    const peSnap = await db.collection('PriceEntry').where('product_id', '==', productId).get();
+    if (deletesUsed + peSnap.size + 1 > maxDeletes) { report.budgetHit = true; break; }
     if (args.apply) {
-      await db.collection('Product').doc(productId).delete().catch(() => {});
-      const peSnap = await db.collection('PriceEntry').where('product_id', '==', productId).get();
       for (const d of peSnap.docs) { await d.ref.delete().catch(() => {}); }
+      await db.collection('Product').doc(productId).delete().catch(() => {});
     }
-    deletesUsed++;
+    deletesUsed += peSnap.size + 1;
     report.productsDeleted++;
   }
 
