@@ -2,11 +2,11 @@
   "__highvalue_priority__": {
     "lastBarcode": "",
     "completedFullPass": true,
-    "updatedAt": "2026-12-16T07:00:48.529Z"
+    "updatedAt": "2026-12-16T10:56:48.530Z"
   },
   "__highvalue_standard__": {
-    "lastBarcode": "",
-    "completedFullPass": true,
-    "updatedAt": "2026-12-14T22:54:29.599Z"
+    "lastBarcode": "7891746041357",
+    "completedFullPass": false,
+    "updatedAt": "2026-12-16T11:02:10.977Z"
   }
 }
