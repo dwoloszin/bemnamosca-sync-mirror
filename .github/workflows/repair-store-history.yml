@@ -1,0 +1,70 @@
+name: Repair store history (Callfarma, Farmaconde)
+
+# One-off clean-up after the 2026-12-25 Neon fixes (scripts/repair-store-history.cjs):
+#   - Callfarma: deletes the daily PriceEntry rows that kept the false
+#     no-promo price (21/08-25/12), judged against the cleaned price_history.
+#   - Farmaconde: writes the new site's product_url to the app's entries.
+# Every run takes at most half of what the free-tier guard says is left of
+# the day's reads, writes and deletes, and skips the day if the guard
+# snapshot is stale. Progress is kept in SystemHealth/repair-store-history.
+# Daily at 12:20 UTC: after prune (08:00) and compaction (05:30) spent theirs.
+# DELETE THIS FILE once a run logs "Both repairs are done".
+on:
+  schedule:
+    - cron: '20 12 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply (false = dry-run, counts only)
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repair-store-history
+  cancel-in-progress: false
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prepare Firebase service account
+        shell: bash
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "Missing secret: FIREBASE_SERVICE_ACCOUNT_JSON"
+            exit 1
+          fi
+          printf "%s" "$FIREBASE_SERVICE_ACCOUNT_JSON" > service-account.ci.json
+
+      - name: Run repair
+        shell: bash
+        env:
+          NEON_DATABASE_URL_CALLFARMA: ${{ secrets.NEON_DATABASE_URL_CALLFARMA }}
+          NEON_DATABASE_URL_FARMACONDE: ${{ secrets.NEON_DATABASE_URL_FARMACONDE }}
+        run: |
+          MODE="--dry-run"
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.apply }}" = "true" ]; then
+            MODE="--apply"
+          fi
+          node scripts/repair-store-history.cjs $MODE \
+            --service-account ./service-account.ci.json \
+            --project-id "${{ secrets.VITE_FIREBASE_PROJECT_ID }}"
