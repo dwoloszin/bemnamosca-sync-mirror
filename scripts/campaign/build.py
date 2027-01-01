@@ -258,13 +258,27 @@ class Market:
         t = pd.DataFrame({'hoje': self._window(self.now), 'd90': self._window(self.now - pd.Timedelta(days=90))}).dropna()
         t['v'] = t.hoje / t.d90 - 1
         g = t.groupby(level=0).v
-        return pd.DataFrame({'var_90d': g.median(), 'redes_90d': g.size()})
+
+        def direction(v):           # under 1% either way is "stable"
+            return np.where(v >= 0.01, 1, np.where(v <= -0.01, -1, 0))
+
+        def agreement(s):
+            return float((direction(s.values) == direction(np.array([s.median()]))[0]).mean())
+
+        return pd.DataFrame({'var_90d': g.median(), 'redes_90d': g.size(), 'concordam': g.apply(agreement)})
 
     def trend(self, ean):
+        """(var %, networks, share of them moving the same way). The variation is
+        only published when it is a trend: 3+ networks and 2/3 of them agreeing
+        (owner's rule from the study). A new product measured on a handful of
+        launch prices flipped from -20% to +29% when the base date moved two
+        days (dapagliflozina Nova Química, 01/01/2027) — that is not a trend."""
         if ean in self._trend.index:
             r = self._trend.loc[ean]
-            return pct(r.var_90d), int(r.redes_90d)
-        return None, 0
+            n, agree = int(r.redes_90d), round(float(r.concordam), 2)
+            ok = n >= MIN_NETWORKS and agree >= 2 / 3
+            return (pct(r.var_90d) if ok else None), n, agree
+        return None, 0, None
 
     def seen(self, ean):
         t = self.first_seen.get(ean)
@@ -337,11 +351,11 @@ def pen_groups(m, dropped):
     for (a, comp), g in cat.groupby(['ativo', 'comparacao']):
         prods = []
         for ean, r in g.iterrows():
-            v, n = m.trend(ean)
+            v, n, agree = m.trend(ean)
             prods.append({'marca': r.marca, 'fabricante': r.fabricante,
                           'tipo': 'referência' if r.marca.split(' (')[0] in PEN_REF.get(a, ()) else 'outra marca',
                           'ean': ean, 'unidades_na_caixa': int(r.unidades), '_unidades': int(r.unidades),
-                          'var_90d_pct': v, 'redes_90d': n, 'visto_desde': m.seen(ean)})
+                          'var_90d_pct': v, 'redes_90d': n, 'concordancia_90d': agree, 'visto_desde': m.seen(ean)})
         unidade = 'por mês de tratamento na dose' if 'mês' in comp else ('por caneta de 18 mg' if 'caneta' in comp else 'por caixa')
         gr = finalize(m, 'canetas', a, comp, unidade, prods, dropped)
         if gr:
@@ -377,9 +391,9 @@ def active_groups(m, tema, table, dropped):
             continue
         prods = []
         for r in g.itertuples():
-            v, n = m.trend(r.ean)
+            v, n, agree = m.trend(r.ean)
             prods.append({'produto': r.produto, 'fabricante': r.fabricante, 'tipo': r.tipo, 'ean': r.ean,
-                          'var_90d_pct': v, 'redes_90d': n, 'visto_desde': m.seen(r.ean),
+                          'var_90d_pct': v, 'redes_90d': n, 'concordancia_90d': agree, 'visto_desde': m.seen(r.ean),
                           # diabetes is synced at any price (alwaysSync); cancer only >= R$300
                           'no_app': True if tema == 'diabetes' else r.no_app})
         gr = finalize(m, tema, a, f'{dose} x {int(q)}', 'por caixa', prods, dropped)
@@ -449,10 +463,12 @@ def highlights(g, novo_desde):
     out = []
     if g['economia_pct'] is not None and g['economia_pct'] >= 30:
         out.append('diferenca_entre_marcas')
-    trend = [(p.get('var_90d_pct'), p.get('redes_90d') or 0) for p in g['produtos']]
-    if any(v is not None and n >= 3 and v <= -5 for v, n in trend):
+    # var_90d_pct is already None unless it is a trend; the product must also
+    # be comparável today (3+ networks) to carry the group's headline.
+    trend = [p['var_90d_pct'] for p in g['produtos'] if p.get('comparavel') and p.get('var_90d_pct') is not None]
+    if any(v <= -5 for v in trend):
         out.append('queda_de_preco')
-    if any(v is not None and n >= 3 and v >= 5 for v, n in trend):
+    if any(v >= 5 for v in trend):
         out.append('alta_de_preco')
     if any(p.get('visto_desde') and pd.Timestamp(p['visto_desde'], tz='UTC') >= novo_desde for p in g['produtos']):
         out.append('novidade')
@@ -578,7 +594,7 @@ def main_build(a):
                        'Farmácias APP fora das comparações', 'sem links de produto',
                        f'preço de uma rede a mais de {BAND}x da mediana do produto fica de fora',
                        f'comparavel = {MIN_NETWORKS}+ redes; referência = caixa da marca original em mais redes',
-                       'var_90d compara a mediana de 7 dias de hoje com a de 90 dias atrás (preço cobrado)',
+                       'var_90d compara a mediana de 7 dias de hoje com a de 90 dias atrás (preço cobrado); só sai com 3+ redes e 2/3 delas na mesma direção',
                        'visto_desde = primeira vez nos nossos dados (histórico de até 180 dias)']}
     write_json(os.path.join(a.repo, 'pool', 'latest.json'), {**meta, 'grupos': groups})
     week_doc = {**meta, 'itens': itens}
