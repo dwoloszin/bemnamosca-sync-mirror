@@ -540,7 +540,8 @@ def main_build(a):
     m = Market(o, h, stale, now)
     groups, dropped = build_groups(m)
     by_theme = {t: sum(g['tema'] == t for g in groups) for t in ['canetas', 'diabetes', 'câncer']}
-    print(f'lojas lidas: {len(newest)} | sem catálogo atualizado: {len(stale)} | grupos: {len(groups)} {by_theme} | produtos descartados: {len(dropped)}')
+    n_files = len(glob.glob(os.path.join(a.data, '*.offers.csv.gz')))
+    print(f'lojas lidas: {n_files} ({len(newest)} com estes produtos, {len(stale)} paradas há mais de 3 dias) | grupos: {len(groups)} {by_theme} | produtos descartados: {len(dropped)}')
     # A broken read must not replace good data: keep last week's files instead.
     if min(by_theme.values()) < 3 or len(groups) < 20:
         sys.exit('poucos grupos — os arquivos NÃO foram trocados')
@@ -572,7 +573,7 @@ def main_build(a):
 
     meta = {'gerado_em': now.strftime('%Y-%m-%dT%H:%M:%SZ'), 'semana': week, 'escolhida_em': picked_on,
             'atualizacao': mode,
-            'fonte': f'Neon ({len(newest)} lojas lidas, {len(newest) - len(stale)} com catálogo atualizado)',
+            'fonte': f'Neon ({n_files} lojas lidas; {len(newest) - len(stale)} vendem estes produtos e estão atualizadas)',
             'regras': ['preços = mediana entre redes (Drogasil/Raia, DSP/Pacheco, Rosário/Drogasmil contam uma vez)',
                        'Farmácias APP fora das comparações', 'sem links de produto',
                        f'preço de uma rede a mais de {BAND}x da mediana do produto fica de fora',
