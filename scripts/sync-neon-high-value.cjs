@@ -61,6 +61,7 @@ const path = require('path');
 const syncConfig = require('./sync-config.cjs');
 const { SyncMirror } = require('./lib/syncMirror.cjs');
 const core = require('./lib/neonSyncCore.cjs');
+const alwaysSync = require('./lib/alwaysSync.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -73,6 +74,14 @@ const PRIORITY_MULTIPLIER = 1.5;
 // Cross-store lookups use `ean = ANY($1)` — chunked defensively so a very
 // broad MIN_VALUE never sends an unbounded query parameter array.
 const CROSS_STORE_CHUNK_SIZE = 500;
+
+// Families synced at ANY price, always in the priority tier (sync-config
+// alwaysSync — diabetes first). Filled by discovery: barcode -> group id.
+// Matching is by product name, so a newly listed generic or brand of one of
+// these active ingredients is picked up the first time a scraper lists it.
+const ALWAYS_SYNC_GROUPS = alwaysSync.compileGroups(syncConfig.alwaysSync);
+const ALWAYS_SYNC_PATTERN = alwaysSync.postgresPattern(syncConfig.alwaysSync);
+const alwaysSyncBarcodes = new Map();
 
 // ── CLI args ─────────────────────────────────────────────────────────────────
 function parseArgs(argv) {
@@ -254,8 +263,13 @@ function createStoreConnections(report) {
 }
 
 // ── Phase 1: discover barcodes priced >= MIN_VALUE anywhere ─────────────────
+// ...plus every barcode whose name belongs to an always-sync group, at any
+// price. The SQL name filter is only a loose, accent-tolerant superset; the
+// real decision is alwaysSync.matchGroup() below, so what is synced is decided
+// in one place and unit-tested.
 async function discoverHighValueBarcodes(conns, activeStores, report) {
   const maxPriceByBarcode = new Map();
+  report.alwaysSyncByGroup = report.alwaysSyncByGroup || {};
 
   for (const storeConfig of activeStores) {
     // Isolate per-store failures: one chain's DB being unreachable, mid-
@@ -265,12 +279,18 @@ async function discoverHighValueBarcodes(conns, activeStores, report) {
     try {
       ({ rows } = await conns.query(
         storeConfig,
-        `select ean, (${core.EFFECTIVE_PRICE_SQL}) as eff_price
-         from offers
-         where is_available = true
-           and ean is not null and ean <> ''
-           and (${core.EFFECTIVE_PRICE_SQL}) >= $1`,
-        [MIN_VALUE]
+        ALWAYS_SYNC_PATTERN
+          ? `select ean, product_name, (${core.EFFECTIVE_PRICE_SQL}) as eff_price
+             from offers
+             where is_available = true
+               and ean is not null and ean <> ''
+               and ((${core.EFFECTIVE_PRICE_SQL}) >= $1 or product_name ~* $2)`
+          : `select ean, product_name, (${core.EFFECTIVE_PRICE_SQL}) as eff_price
+             from offers
+             where is_available = true
+               and ean is not null and ean <> ''
+               and (${core.EFFECTIVE_PRICE_SQL}) >= $1`,
+        ALWAYS_SYNC_PATTERN ? [MIN_VALUE, ALWAYS_SYNC_PATTERN] : [MIN_VALUE]
       ));
     } catch (err) {
       console.warn(`  ${storeConfig.slug}: discovery failed — ${err.message}`);
@@ -288,6 +308,23 @@ async function discoverHighValueBarcodes(conns, activeStores, report) {
       if (!core.isValidBarcode(barcode, syncConfig.barcode)) continue;
       const price = Number(row.eff_price);
       if (!Number.isFinite(price) || price <= 0) continue;
+      if (price < MIN_VALUE) {
+        // Only here because of the name pre-filter: keep it only if the name
+        // really belongs to an always-sync group.
+        const group = alwaysSync.matchGroup(row.product_name, ALWAYS_SYNC_GROUPS);
+        if (!group) continue;
+        if (!alwaysSyncBarcodes.has(barcode)) {
+          alwaysSyncBarcodes.set(barcode, group);
+          report.alwaysSyncByGroup[group] = (report.alwaysSyncByGroup[group] || 0) + 1;
+        }
+      } else if (!alwaysSyncBarcodes.has(barcode)) {
+        // Expensive AND in a group (Mounjaro, Tresiba): still priority.
+        const group = alwaysSync.matchGroup(row.product_name, ALWAYS_SYNC_GROUPS);
+        if (group) {
+          alwaysSyncBarcodes.set(barcode, group);
+          report.alwaysSyncByGroup[group] = (report.alwaysSyncByGroup[group] || 0) + 1;
+        }
+      }
       storeDiscovered += 1;
       const prevMax = maxPriceByBarcode.get(barcode) || 0;
       if (price > prevMax) maxPriceByBarcode.set(barcode, price);
@@ -475,7 +512,7 @@ async function crossCheckBarcodes(db, mirror, writer, conns, activeStores, barco
       // catalog self-heals instead of needing a manual purge.
       if (entries.length > 0) {
         const realMax = Math.max(...entries.map((e) => core.effectivePrice(e.row) ?? 0));
-        if (realMax < MIN_VALUE) {
+        if (realMax < MIN_VALUE && !alwaysSyncBarcodes.has(barcode)) {
           if (phase === 'new') {
             report.belowThresholdSkipped = (report.belowThresholdSkipped || 0) + 1;
             lastCompleted = barcode;
@@ -662,11 +699,15 @@ async function main() {
       const highTier = [];
       const normalTier = [];
       for (const [barcode, maxPrice] of maxPriceByBarcode) {
-        (maxPrice >= priorityThreshold ? highTier : normalTier).push([barcode, maxPrice]);
+        const priority = maxPrice >= priorityThreshold || alwaysSyncBarcodes.has(barcode);
+        (priority ? highTier : normalTier).push([barcode, maxPrice]);
       }
       highTier.sort((a, b) => b[1] - a[1]);
       normalTier.sort((a, b) => b[1] - a[1]);
-      console.log(`\nDiscovered ${maxPriceByBarcode.size} unique high-value barcode(s): ${highTier.length} priority (>= ${priorityThreshold}), ${normalTier.length} standard (>= ${MIN_VALUE})`);
+      console.log(`\nDiscovered ${maxPriceByBarcode.size} unique barcode(s): ${highTier.length} priority (>= ${priorityThreshold} or always-sync), ${normalTier.length} standard (>= ${MIN_VALUE})`);
+      for (const [group, n] of Object.entries(report.alwaysSyncByGroup || {})) {
+        console.log(`  always-sync "${group}": ${n} barcode(s), at any price, in the priority tier`);
+      }
 
       console.log('\n-- Phase 2: cross-store fetch (priority tier first) --');
       await crossCheckBarcodes(db, mirror, writer, conns, activeStores, highTier.map((x) => x[0]), budget, report, 'priority');

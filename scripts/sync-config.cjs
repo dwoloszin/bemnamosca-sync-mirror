@@ -71,6 +71,58 @@ module.exports = {
   // SRPE scan is sliced (at 181k rows it would eat the read budget).
   MIN_VALUE: 300,
 
+  // Families synced at ANY price and always in the PRIORITY tier, whatever
+  // MIN_VALUE says (scripts/lib/alwaysSync.cjs). Matched on the product name,
+  // whole words, accents ignored — so a new generic or a new brand of one of
+  // these active ingredients enters the app automatically the first time a
+  // scraper lists it. `exclude` removes look-alikes (perfumes called "Libre",
+  // supplements that borrow the words). Treatment supplies — strips, meters,
+  // sensors, lancets, pen needles, insulin syringes — are IN on purpose.
+  // 2027-01-01, owner: diabetes first — its generics are far below R$300
+  // (empagliflozina R$83 vs Jardiance R$303), so the app showed only the
+  // brand. Measured on the 2027-01-01 Neon copy (medicines + monitoring +
+  // supplies): ~1,100 EANs new to the app, ~7.3k (store, product) pairs,
+  // ~620 writes/day (~4% of the sync) and a one-off fill of ~15.7k writes.
+  alwaysSync: [
+    {
+      id: 'diabetes',
+      label: 'Diabetes',
+      include: [
+        // active ingredients — oral
+        'metformina', 'gliclazida', 'glimepirida', 'glibenclamida', 'glipizida', 'pioglitazona',
+        'acarbose', 'repaglinida', 'nateglinida',
+        'sitagliptina', 'vildagliptina', 'linagliptina', 'saxagliptina', 'alogliptina',
+        'empagliflozina', 'dapagliflozina', 'canagliflozina', 'ertugliflozina',
+        // active ingredients — injectable
+        'insulina', 'glargina', 'degludeca', 'detemir', 'asparte', 'lispro', 'glulisina',
+        'semaglutida', 'liraglutida', 'dulaglutida', 'tirzepatida', 'exenatida', 'lixisenatida',
+        // brands whose names may omit the active ingredient
+        'glifage', 'diamicron', 'amaryl', 'januvia', 'janumet', 'galvus', 'trayenta', 'jentadueto',
+        'onglyza', 'kombiglyze', 'nesina', 'forxiga', 'xigduo', 'jardiance', 'synjardy', 'glyxambi',
+        'trijardy', 'qtern', 'invokana', 'lantus', 'toujeo', 'basaglar', 'tresiba', 'levemir',
+        'novorapid', 'fiasp', 'humalog', 'apidra', 'humulin', 'novolin', 'novomix', 'soliqua',
+        'xultophy', 'ozempic', 'rybelsus', 'victoza', 'saxenda', 'trulicity', 'mounjaro',
+        'ozivy', 'semavy', 'owozy', 'poviztra', 'extensior', 'semaclique', 'olire', 'lirux',
+        // glucose monitoring
+        'freestyle libre', 'sensor de glicose', 'monitor de glicose', 'medidor de glicose',
+        'monitoramento de glicose', 'monitoramento continuo de glicose', 'glicosimetro',
+        'tiras de glicose', 'tira de glicose', 'tiras de glicemia', 'tiras para glicemia',
+        'tiras reagentes', 'tira reagente', 'tiras teste', 'tiras de teste', 'tiras de glicemia',
+        'monitor de glicemia', 'medidor de glicemia', 'accu-chek', 'on call plus', 'on call extra',
+        'contour plus', 'onetouch', 'one touch', 'freestyle optium', 'freestyle opti',
+        'freestyle lite', 'freestyle freedom', 'freestyle precision',
+        // treatment supplies (owner, 2027-01-01: "o que está no tratamento")
+        'lanceta', 'lancetas', 'lancetador', 'lancetador automatico',
+        'agulha para caneta', 'agulhas para caneta', 'agulha para insulina', 'agulhas para insulina',
+        'seringa para insulina', 'seringas para insulina', 'caneta aplicadora de insulina', 'novopen',
+      ],
+      exclude: [
+        'perfume', 'parfum', 'toilette', 'suplemento', 'whey', 'shake', 'creme', 'hidratante',
+        'meia', 'meias', 'palmilha', 'livro', 'nebulizador', 'pressao', 'proteina', 'nutri',
+      ],
+    },
+  ],
+
   // Stores whose rows must not feed the Home/vitrine highlights. 2026-09-12:
   // farmaciasapp's scraper refreshes DEAD pages as available — a random
   // sample of 10 "available" product_urls returned 404 for 9 (the vitrine
